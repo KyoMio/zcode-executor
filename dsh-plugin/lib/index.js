@@ -41,6 +41,20 @@ const ANNOUNCE_TO_AGENT = [
     '挂起先按任务授权判断，遵守 skill 的应答安全条件及上层审批限制；越界、无法确认或规则要求人工决定的才转用户。',
 ].join('');
 /**
+ * 构造路由鉴权函数：在 `connection.authentication` 子 fiber 里调 `connection.admit`，
+ * 满足 cordis 4.2 嵌套服务注入纪律（2026-12-05 DSH 0.2.3-alpha.4 实测直调抛
+ * `cannot get property "connection.authentication" without inject`）。
+ * 老宿主无该服务时 inject 回调不执行，退回 `webCtx.connection.admit` 直调。
+ */
+export function createAdmitFn(webCtx) {
+    let subFiberAdmit;
+    webCtx.inject(['connection.authentication'], (authCtx) => {
+        subFiberAdmit = (req) => authCtx.connection.admit(req);
+        authCtx.effect(() => () => { subFiberAdmit = undefined; }, 'zcode-executor: sub-fiber admit');
+    });
+    return (req) => (subFiberAdmit ? subFiberAdmit(req) : webCtx.connection.admit(req));
+}
+/**
  * @param ctx - 插件行上下文。
  * @param config - 插件行配置（volatile 引用）。
  */
@@ -81,6 +95,7 @@ export function apply(ctx, config = {}) {
     // 半场无关。dispose 由 registerBridgeDeclaration 内部挂 inject 子 fiber 的 effect。
     registerBridgeDeclaration(ctx, ctx.logger);
     ctx.inject(['webServer', 'connection'], (webCtx) => {
+        const admit = createAdmitFn(webCtx);
         webCtx.effect(() => {
             const watch = new WatchProcess({
                 execPath: settings.execPath,
@@ -90,20 +105,9 @@ export function apply(ctx, config = {}) {
             });
             if (settings.watchMode === 'always')
                 watch.start();
-            // cordis 4.2 起嵌套服务读取走 inject 纪律：connection.admit 内部会读
-            // connection.authentication，直接在本 fiber 调它在 0.2.3-alpha.4 宿主上抛
-            // 「cannot get property ... without inject」（webserver 层的统一 400，ZR-ADAPT-023A4
-            // 实测实证）。照 dsh-zen-remote src/index.ts createAdmitFn 的解法：在
-            // connection.authentication 子 fiber 里调用 admit；老宿主没有该服务时 inject
-            // 回调不执行，退回原路径直调，两条路共用同一个 registerRoutes。
-            let subFiberAdmit;
-            webCtx.inject(['connection.authentication'], (authCtx) => {
-                subFiberAdmit = (req) => authCtx.connection.admit(req);
-                authCtx.effect(() => () => { subFiberAdmit = undefined; });
-            });
             const unregister = registerRoutes({
                 register: (route) => webCtx.webServer.register(route),
-                admit: (req) => (subFiberAdmit ? subFiberAdmit(req) : webCtx.connection.admit(req)),
+                admit,
                 watch,
                 // repo 路由的 sessionId 分支：每请求现查宿主 sessions 服务（它可能晚于
                 // 本注入就绪；缺席回 null → 路由回 {repo:null}，不影响 cwd 分支）。get(id) 的

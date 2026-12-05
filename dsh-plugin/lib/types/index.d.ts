@@ -17,6 +17,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import type { RowConfig } from './config.ts';
+import type { RouteDeps } from './routes.ts';
 /** 插件名：cordis 对象插件的标识（同 dsh-auto-approve 等自研插件的惯例，用包名）。 */
 export declare const name = "dsh-zcode-executor";
 /**
@@ -26,6 +27,13 @@ export declare const name = "dsh-zcode-executor";
 export declare const inject: string[];
 export { Config, resolveWatchSettings } from './config.ts';
 export type { RowConfig } from './config.ts';
+/**
+ * 构造路由鉴权函数：在 `connection.authentication` 子 fiber 里调 `connection.admit`，
+ * 满足 cordis 4.2 嵌套服务注入纪律（2026-12-05 DSH 0.2.3-alpha.4 实测直调抛
+ * `cannot get property "connection.authentication" without inject`）。
+ * 老宿主无该服务时 inject 回调不执行，退回 `webCtx.connection.admit` 直调。
+ */
+export declare function createAdmitFn(webCtx: Context): RouteDeps['admit'];
 /**
  * @param ctx - 插件行上下文。
  * @param config - 插件行配置（volatile 引用）。
